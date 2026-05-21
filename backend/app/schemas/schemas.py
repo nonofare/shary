@@ -21,6 +21,11 @@ class UserOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class UserUpdate(BaseModel):
+    name: str
+    email: EmailStr | None = None
+
+
 # ── Groups ─────────────────────────────────────────────────────────────────────
 
 class GroupCreate(BaseModel):
@@ -37,8 +42,17 @@ class GroupOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class MemberOut(UserOut):
+    joined_at: datetime
+
+
 class GroupWithMembers(GroupOut):
-    members: list[UserOut] = []
+    members: list[MemberOut] = []
+
+
+class GroupUpdate(BaseModel):
+    name: str
+    description: str | None = None
 
 
 # ── Group Members ──────────────────────────────────────────────────────────────
@@ -103,6 +117,20 @@ class TransactionOut(BaseModel):
     shares: list[ShareOut] = []
 
     model_config = {"from_attributes": True}
+
+
+# ── User Groups Summary ────────────────────────────────────────────────────────
+
+class UserGroupBalance(BaseModel):
+    currency: str
+    amount: Decimal  # positive = owed to user, negative = user owes
+
+
+class UserGroupSummary(BaseModel):
+    group_id: uuid.UUID
+    group_name: str
+    group_description: str | None
+    balances: list[UserGroupBalance]
 
 
 # ── Balance ────────────────────────────────────────────────────────────────────

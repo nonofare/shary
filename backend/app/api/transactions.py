@@ -72,6 +72,42 @@ def get_transaction(group_id: uuid.UUID, tx_id: uuid.UUID, db: Session = Depends
     return tx
 
 
+@router.put("/{group_id}/transactions/{tx_id}", response_model=TransactionOut)
+def update_transaction(
+    group_id: uuid.UUID, tx_id: uuid.UUID, payload: TransactionCreate, db: Session = Depends(get_db)
+):
+    group = _get_group_or_404(group_id, db)
+    members = _member_ids(group)
+
+    tx = db.query(Transaction).filter(Transaction.id == tx_id, Transaction.group_id == group_id).first()
+    if not tx:
+        raise HTTPException(status_code=404, detail="Transaction not found")
+
+    if payload.payer_id not in members:
+        raise HTTPException(status_code=422, detail="Payer is not a group member")
+
+    share_user_ids = {s.user_id for s in payload.shares}
+    if not share_user_ids.issubset(members):
+        raise HTTPException(status_code=422, detail="Some share participants are not group members")
+
+    tx.payer_id = payload.payer_id
+    tx.description = payload.description
+    tx.currency = payload.currency
+    tx.total_amount = sum(s.amount for s in payload.shares)
+    tx.date = payload.date
+
+    for share in tx.shares:
+        db.delete(share)
+    db.flush()
+
+    for share in payload.shares:
+        db.add(TransactionShare(transaction_id=tx.id, user_id=share.user_id, amount=share.amount))
+
+    db.commit()
+    db.refresh(tx)
+    return tx
+
+
 @router.delete("/{group_id}/transactions/{tx_id}", status_code=204)
 def delete_transaction(group_id: uuid.UUID, tx_id: uuid.UUID, db: Session = Depends(get_db)):
     _get_group_or_404(group_id, db)

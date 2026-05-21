@@ -12,8 +12,12 @@ export interface Group {
   created_at: string;
 }
 
+export interface MemberOut extends User {
+  joined_at: string;
+}
+
 export interface GroupWithMembers extends Group {
-  members: User[];
+  members: MemberOut[];
 }
 
 export interface ShareIn {
@@ -56,6 +60,18 @@ export interface Transfer {
 export interface RawBalance {
   user_id: string;
   balance: string;
+}
+
+export interface UserGroupBalance {
+  currency: string;
+  amount: string;
+}
+
+export interface UserGroupSummary {
+  group_id: string;
+  group_name: string;
+  group_description: string | null;
+  balances: UserGroupBalance[];
 }
 
 export interface BalanceOut {

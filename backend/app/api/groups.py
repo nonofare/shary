@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models.models import Group, GroupMember, User
-from app.schemas.schemas import AddMemberRequest, GroupCreate, GroupOut, GroupWithMembers, UserOut
+from app.schemas.schemas import AddMemberRequest, GroupCreate, GroupOut, GroupUpdate, GroupWithMembers, MemberOut, UserOut
 
 router = APIRouter(prefix="/groups", tags=["groups"])
 
@@ -26,22 +26,59 @@ def create_group(payload: GroupCreate, db: Session = Depends(get_db)):
     return group
 
 
-@router.get("", response_model=list[GroupOut])
+@router.get("", response_model=list[GroupWithMembers])
 def list_groups(db: Session = Depends(get_db)):
-    return db.query(Group).all()
+    groups = db.query(Group).all()
+    return [
+        GroupWithMembers(
+            id=g.id,
+            name=g.name,
+            description=g.description,
+            created_at=g.created_at,
+            members=[
+                MemberOut(
+                    id=m.user.id,
+                    name=m.user.name,
+                    email=m.user.email,
+                    created_at=m.user.created_at,
+                    joined_at=m.joined_at,
+                )
+                for m in g.members
+            ],
+        )
+        for g in groups
+    ]
 
 
 @router.get("/{group_id}", response_model=GroupWithMembers)
 def get_group(group_id: uuid.UUID, db: Session = Depends(get_db)):
     group = _get_group_or_404(group_id, db)
-    members = [m.user for m in group.members]
     return GroupWithMembers(
         id=group.id,
         name=group.name,
         description=group.description,
         created_at=group.created_at,
-        members=[UserOut.model_validate(u) for u in members],
+        members=[
+            MemberOut(
+                id=m.user.id,
+                name=m.user.name,
+                email=m.user.email,
+                created_at=m.user.created_at,
+                joined_at=m.joined_at,
+            )
+            for m in group.members
+        ],
     )
+
+
+@router.put("/{group_id}", response_model=GroupOut)
+def update_group(group_id: uuid.UUID, payload: GroupUpdate, db: Session = Depends(get_db)):
+    group = _get_group_or_404(group_id, db)
+    group.name = payload.name
+    group.description = payload.description
+    db.commit()
+    db.refresh(group)
+    return group
 
 
 @router.delete("/{group_id}", status_code=204)
@@ -83,7 +120,16 @@ def remove_member(group_id: uuid.UUID, user_id: uuid.UUID, db: Session = Depends
     db.commit()
 
 
-@router.get("/{group_id}/members", response_model=list[UserOut])
+@router.get("/{group_id}/members", response_model=list[MemberOut])
 def list_members(group_id: uuid.UUID, db: Session = Depends(get_db)):
     group = _get_group_or_404(group_id, db)
-    return [m.user for m in group.members]
+    return [
+        MemberOut(
+            id=m.user.id,
+            name=m.user.name,
+            email=m.user.email,
+            created_at=m.user.created_at,
+            joined_at=m.joined_at,
+        )
+        for m in group.members
+    ]

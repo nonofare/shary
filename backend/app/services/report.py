@@ -12,7 +12,7 @@ from reportlab.platypus import (
     HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
 )
 
-from app.models.models import Group, Transaction, User
+from app.models.models import Group, Transaction, TransactionShare, User
 from app.services.balance import compute_balance, simplify_debts
 
 
@@ -238,6 +238,235 @@ def generate_group_report(group: Group, members: list[User], transactions: list[
             )
             story.append(t)
             story.append(Spacer(1, 0.4 * cm))
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+def _make_styles() -> dict:
+    base = getSampleStyleSheet()
+    return {
+        "h1": ParagraphStyle("h1", parent=base["Heading1"], textColor=C_HEADER, fontSize=18, spaceAfter=4),
+        "h2": ParagraphStyle("h2", parent=base["Heading2"], textColor=C_DARK, fontSize=13, spaceBefore=12, spaceAfter=4),
+        "h3": ParagraphStyle("h3", parent=base["Heading3"], textColor=C_DARK, fontSize=11, spaceBefore=8, spaceAfter=2),
+        "body": ParagraphStyle("body", parent=base["Normal"], fontSize=9, textColor=C_DARK),
+        "muted": ParagraphStyle("muted", parent=base["Normal"], fontSize=8, textColor=C_MUTED),
+        "th": ParagraphStyle("th", parent=base["Normal"], fontSize=9, textColor=C_WHITE, fontName="Helvetica-Bold"),
+        "td": ParagraphStyle("td", parent=base["Normal"], fontSize=9, textColor=C_DARK),
+    }
+
+
+def generate_transaction_report(
+    tx: Transaction,
+    group: Group,
+    members: list[User],
+) -> bytes:
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4,
+        leftMargin=2 * cm, rightMargin=2 * cm,
+        topMargin=2 * cm, bottomMargin=2 * cm,
+        title=f"Shary — {tx.description}",
+    )
+    st = _make_styles()
+    user_names = _user_map(members)
+    payer_name = user_names.get(tx.payer_id, str(tx.payer_id)[:8])
+    story = []
+
+    story.append(Paragraph(f"Transaction: {tx.description}", st["h1"]))
+    story.append(Paragraph(f"Group: {group.name}", st["muted"]))
+    story.append(Paragraph(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}", st["muted"]))
+    story.append(Spacer(1, 0.4 * cm))
+    story.append(HRFlowable(width="100%", thickness=1, color=C_HEADER))
+    story.append(Spacer(1, 0.4 * cm))
+
+    # ── Details ────────────────────────────────────────────────────────────────
+    story.append(Paragraph("Details", st["h2"]))
+    details_rows = [
+        [Paragraph("Date", st["th"]), Paragraph(str(tx.date), st["td"])],
+        [Paragraph("Paid by", st["th"]), Paragraph(payer_name, st["td"])],
+        [Paragraph("Currency", st["th"]), Paragraph(tx.currency, st["td"])],
+        [Paragraph("Total", st["th"]), Paragraph(_fmt(Decimal(str(tx.total_amount)), tx.currency), st["td"])],
+    ]
+    details_table = Table(details_rows, colWidths=[4 * cm, 13 * cm])
+    details_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), C_SUBHEAD),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#d1d5db")),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    story.append(details_table)
+    story.append(Spacer(1, 0.5 * cm))
+
+    # ── Shares ─────────────────────────────────────────────────────────────────
+    story.append(Paragraph("Shares", st["h2"]))
+    share_rows = [[
+        Paragraph("Participant", st["th"]),
+        Paragraph("Amount", st["th"]),
+        Paragraph("% of Total", st["th"]),
+    ]]
+    total = Decimal(str(tx.total_amount))
+    for share in sorted(tx.shares, key=lambda s: -Decimal(str(s.amount))):
+        name = user_names.get(share.user_id, str(share.user_id)[:8])
+        amt = Decimal(str(share.amount))
+        pct = f"{float(amt / total * 100):.1f}%" if total else "—"
+        share_rows.append([
+            Paragraph(name, st["td"]),
+            Paragraph(_fmt(amt, tx.currency), st["td"]),
+            Paragraph(pct, st["td"]),
+        ])
+    share_table = Table(share_rows, colWidths=[8 * cm, 5 * cm, 4 * cm])
+    share_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), C_HEADER),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#d1d5db")),
+        ("FONTSIZE", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [C_WHITE, C_SUBHEAD]),
+    ]))
+    story.append(share_table)
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+def generate_user_report(
+    user: User,
+    group_data: list[tuple[Group, list[User], list[Transaction]]],
+) -> bytes:
+    buf = BytesIO()
+    doc = SimpleDocTemplate(
+        buf, pagesize=A4,
+        leftMargin=2 * cm, rightMargin=2 * cm,
+        topMargin=2 * cm, bottomMargin=2 * cm,
+        title=f"Shary — {user.name}",
+    )
+    st = _make_styles()
+    story = []
+
+    story.append(Paragraph(f"User Report: {user.name}", st["h1"]))
+    if user.email:
+        story.append(Paragraph(user.email, st["muted"]))
+    story.append(Paragraph(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')}", st["muted"]))
+    story.append(Spacer(1, 0.4 * cm))
+    story.append(HRFlowable(width="100%", thickness=1, color=C_HEADER))
+    story.append(Spacer(1, 0.4 * cm))
+
+    # ── Overall balance summary ────────────────────────────────────────────────
+    story.append(Paragraph("Balance Summary", st["h2"]))
+    overall: dict[str, Decimal] = defaultdict(Decimal)
+    summary_rows = [[
+        Paragraph("Group", st["th"]),
+        Paragraph("Currency", st["th"]),
+        Paragraph("Balance", st["th"]),
+    ]]
+    has_summary = False
+    for group, members, transactions in group_data:
+        net_per_currency = compute_balance(transactions)
+        for currency, net in net_per_currency.items():
+            amt = net.get(user.id, Decimal("0"))
+            overall[currency] += amt
+            sign = "+" if amt > Decimal("0.005") else ""
+            summary_rows.append([
+                Paragraph(group.name, st["td"]),
+                Paragraph(currency, st["td"]),
+                Paragraph(f"{sign}{_fmt(amt, currency)}", st["td"]),
+            ])
+            has_summary = True
+
+    if has_summary:
+        summary_table = Table(summary_rows, colWidths=[8 * cm, 3 * cm, 6 * cm])
+        summary_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), C_HEADER),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#d1d5db")),
+            ("FONTSIZE", (0, 0), (-1, -1), 9),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [C_WHITE, C_SUBHEAD]),
+        ]))
+        story.append(summary_table)
+        story.append(Spacer(1, 0.3 * cm))
+
+        overall_rows = [[Paragraph("Currency", st["th"]), Paragraph("Net Balance", st["th"])]]
+        for currency, amt in sorted(overall.items()):
+            sign = "+" if amt > Decimal("0.005") else ""
+            overall_rows.append([
+                Paragraph(currency, st["td"]),
+                Paragraph(f"{sign}{_fmt(amt, currency)}", st["td"]),
+            ])
+        overall_table = Table(overall_rows, colWidths=[3 * cm, 6 * cm])
+        overall_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#059669")),
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#d1d5db")),
+            ("FONTSIZE", (0, 0), (-1, -1), 9),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(Paragraph("Overall Net:", st["h3"]))
+        story.append(overall_table)
+    else:
+        story.append(Paragraph("No transactions found.", st["body"]))
+
+    # ── Per-group transaction details ──────────────────────────────────────────
+    for group, members, transactions in group_data:
+        user_names = _user_map(members)
+        involved = [
+            tx for tx in sorted(transactions, key=lambda t: (t.date, t.created_at))
+            if tx.payer_id == user.id or any(s.user_id == user.id for s in tx.shares)
+        ]
+        if not involved:
+            continue
+
+        story.append(Spacer(1, 0.6 * cm))
+        story.append(HRFlowable(width="100%", thickness=1, color=C_HEADER))
+        story.append(Paragraph(f"Group: {group.name}", st["h2"]))
+
+        running: dict[str, Decimal] = defaultdict(Decimal)
+        for tx in involved:
+            payer_name = user_names.get(tx.payer_id, str(tx.payer_id)[:8])
+            is_payer = tx.payer_id == user.id
+            user_share = next((Decimal(str(s.amount)) for s in tx.shares if s.user_id == user.id), Decimal("0"))
+
+            role = "Paid" if is_payer else "Participant"
+            tx_rows = [[
+                Paragraph("Date", st["th"]),
+                Paragraph("Description", st["th"]),
+                Paragraph("Paid by", st["th"]),
+                Paragraph("Your share", st["th"]),
+                Paragraph("Role", st["th"]),
+            ], [
+                Paragraph(str(tx.date), st["td"]),
+                Paragraph(tx.description, st["td"]),
+                Paragraph(payer_name, st["td"]),
+                Paragraph(_fmt(user_share, tx.currency) if user_share else "—", st["td"]),
+                Paragraph(role, st["td"]),
+            ]]
+            tx_table = Table(tx_rows, colWidths=[2.5 * cm, 6 * cm, 3 * cm, 3 * cm, 2.5 * cm])
+            tx_table.setStyle(TableStyle([
+                ("BACKGROUND", (0, 0), (-1, 0), C_HEADER),
+                ("BACKGROUND", (0, 1), (-1, 1), C_SUBHEAD),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#c7d2fe")),
+                ("FONTSIZE", (0, 0), (-1, -1), 9),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]))
+            story.append(tx_table)
+
+            # update running balance
+            cur = tx.currency
+            for share in tx.shares:
+                running[cur] -= Decimal(str(share.amount)) if share.user_id == user.id else Decimal("0")
+                if tx.payer_id == user.id:
+                    running[cur] += Decimal(str(share.amount))
+
+            bal = running[cur]
+            sign = "+" if bal > Decimal("0.005") else ""
+            story.append(Paragraph(
+                f"Your running balance after this transaction: {sign}{_fmt(bal, cur)}",
+                st["muted"],
+            ))
+            story.append(Spacer(1, 0.3 * cm))
 
     doc.build(story)
     return buf.getvalue()
